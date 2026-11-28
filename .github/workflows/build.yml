@@ -1,0 +1,176 @@
+name: Build, deploy, screenshots and desktop
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: build
+  cancel-in-progress: true
+jobs:
+  vendor:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Fetch three.js 0.170.0 and PeerJS 1.5.4
+        run: |
+          set -e
+          npm pack three@0.170.0 peerjs@1.5.4 > /dev/null
+          mkdir -p t/a t/b vendor
+          tar xzf three-0.170.0.tgz -C t/a
+          tar xzf peerjs-1.5.4.tgz -C t/b
+          cp t/a/package/build/three.module.min.js vendor/three.module.min.js
+          cp t/a/package/LICENSE vendor/LICENSE-three.txt
+          cp t/b/package/dist/peerjs.min.js vendor/peerjs.min.js
+          cp t/b/package/LICENSE vendor/LICENSE-peerjs.txt
+          rm -rf t ./*.tgz
+          printf '%s\n' \
+            '08fd7545d13d2c7fb65ab691530a802dafefd638596501854f267d0fb13c39e7  vendor/three.module.min.js' \
+            'ad5d8870d1e389914f9cba8d35be313c4327c69ee0a221e482e9bf7621136fe5  vendor/peerjs.min.js' | sha256sum -c
+      - name: Commit vendor files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add vendor
+          if git diff --cached --quiet; then echo "vendor up to date"; else git commit -m "Add three.js 0.170.0 and PeerJS 1.5.4" && git push; fi
+
+  deploy:
+    needs: vendor
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Prepare site
+        run: |
+          pip install pillow
+          mkdir -p /tmp/site
+          rsync -a --exclude .git --exclude .github --exclude desktop ./ /tmp/site/
+          python .github/store/icons.py /tmp/site
+          touch /tmp/site/.nojekyll
+          ls -la /tmp/site /tmp/site/vendor
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: /tmp/site
+      - id: deployment
+        uses: actions/deploy-pages@v5
+
+  shots:
+    needs: vendor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        lang: [en, tr, de, es, fr, it, pt, ru, ja, zh]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: |
+          pip install playwright pillow
+          python -m playwright install --with-deps chromium
+          sudo apt-get update -q
+          sudo apt-get install -y fonts-noto-cjk fonts-noto-color-emoji fonts-inter || sudo apt-get install -y fonts-noto-cjk
+          mkdir -p ~/.config/fontconfig
+          cat > ~/.config/fontconfig/fonts.conf <<'XML'
+          <?xml version="1.0"?>
+          <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+          <fontconfig>
+            <alias><family>sans-serif</family><prefer><family>Inter</family><family>Noto Sans CJK JP</family></prefer></alias>
+            <alias><family>system-ui</family><prefer><family>Inter</family><family>Noto Sans CJK JP</family></prefer></alias>
+          </fontconfig>
+          XML
+          fc-cache -f
+      - name: Screenshots
+        run: |
+          python .github/store/icons.py .
+          python -m http.server 8765 --bind 127.0.0.1 > /dev/null 2>&1 &
+          sleep 2
+          APP=http://localhost:8765/ OUT=/tmp/shots LANGS=${{ matrix.lang }} python .github/store/shots.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shots-${{ matrix.lang }}
+          path: /tmp/shots
+
+  publish-shots:
+    needs: shots
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/all
+          merge-multiple: true
+      - name: Publish to store-assets branch
+        run: |
+          pip install pillow
+          python .github/store/icons.py /tmp/all
+          cd /tmp/all
+          ls -la
+          git init -q -b store-assets
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -qm "Store screenshots"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" store-assets
+
+  desktop:
+    needs: vendor
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '20'
+      - name: Prepare app files
+        shell: bash
+        run: |
+          pip install pillow
+          mkdir -p desktop/web/vendor desktop/build
+          cp index.html game.js lang.js manifest.webmanifest icon.svg privacy.html desktop/web/
+          cp vendor/*.js vendor/*.txt desktop/web/vendor/
+          python .github/store/icons.py desktop/web
+          cp desktop/web/icon-512.png desktop/build/icon.png
+      - name: Build Windows installer and zip
+        working-directory: desktop
+        shell: bash
+        run: |
+          npm install --no-audit --no-fund
+          npx electron-builder --win --x64 --publish never
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tosla-windows
+          path: |
+            desktop/dist/*.exe
+            desktop/dist/*.zip
+      - name: Publish GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER=$(node -p "require('./desktop/package.json').version")
+          gh release delete "v$VER" --yes --cleanup-tag || true
+          gh release create "v$VER" desktop/dist/*.exe desktop/dist/*.zip --title "Tosla $VER" --notes "Tosla — Party Arena for Windows. Download Tosla-Setup to install, or the zip to run without installing."
