@@ -346,6 +346,7 @@ function makeChar(info) {
   return { g, body, feet, crown, ring, label, name: info.name, dx: 0, dz: 0, dy: 0, face: 0, phase: Math.random() * 6, squash: 0 };
 }
 function spawnParticles(kind, x, y, z, n, color) {
+  if (performance.now() - lastRaf > 1000) return;
   for (let i = 0; i < n; i++) {
     const m = new THREE.Mesh(kind === 'confetti' ? new THREE.BoxGeometry(0.16, 0.04, 0.1) : new THREE.SphereGeometry(kind === 'splash' ? 0.16 : 0.12, 6, 5),
       new THREE.MeshStandardMaterial({ color: color || (kind === 'splash' ? '#e8f8ff' : '#ffffff'), roughness: 0.6, transparent: true }));
@@ -845,11 +846,23 @@ let deferredInstall = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredInstall = e; if (App.screen === 'menu') menuScreen(); });
 
 /* ---------------- main loop ---------------- */
-let last = performance.now(), acc = 0, rt = 0;
-function frame(now) {
+let last = performance.now(), acc = 0, rt = 0, lastRaf = 0, ticker = null;
+function frame() {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.1, (now - last) / 1000); last = now;
-  if (App.frozen) { renderWorld(App.W, 0, rt); return; }
+  lastRaf = performance.now();
+  simFrame(lastRaf, true);
+}
+// Keeps a hosted match running when the host's tab is hidden or the window is covered (no animation frames).
+function ensureTicker() {
+  const need = App.mode === 'host';
+  if (need && !ticker) {
+    try { ticker = new Worker(URL.createObjectURL(new Blob(['setInterval(function(){postMessage(0)},30)'], { type: 'text/javascript' }))); ticker.onmessage = () => { const n = performance.now(); if (n - lastRaf > 120) simFrame(n, false); }; } catch (e) { ticker = null; }
+  } else if (!need && ticker) { ticker.terminate(); ticker = null; }
+}
+function simFrame(now, draw) {
+  ensureTicker();
+  const dt = Math.min(0.1, Math.max(0, now - last) / 1000); last = now;
+  if (App.frozen) { if (draw) renderWorld(App.W, 0, rt); return; }
   rt += dt;
   pollLobbyPads();
   musicTick();
@@ -885,7 +898,7 @@ function frame(now) {
     if (App.sendT <= 0) { App.sendT = 1 / 30; const li = App.screen === 'game' ? localInputs() : {}; const mine = li[App.myIds[0]] || { x: 0, z: 0, d: false }; App.hostConn.send({ t: 'in', x: r2(mine.x), z: r2(mine.z), d: mine.d ? 1 : 0 }); }
     if (App.lastHud === undefined || rt - App.lastHud > 0.5) { App.lastHud = rt; hud(); }
   }
-  renderWorld(App.W, dt, rt);
+  if (draw) renderWorld(App.W, dt, rt);
 }
 
 /* ---------------- test & screenshot hooks ---------------- */
