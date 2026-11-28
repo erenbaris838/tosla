@@ -1,0 +1,20 @@
+{
+  "name": "tosla",
+  "productName": "Tosla",
+  "version": "1.0.0",
+  "description": "Tosla — Party Arena",
+  "author": "Miava",
+  "license": "UNLICENSED",
+  "main": "main.js",
+  "scripts": { "dist": "electron-builder --win --x64 --publish never" },
+  "devDependencies": { "electron": "33.2.1", "electron-builder": "25.1.8" },
+  "build": {
+    "appId": "com.miava.tosla",
+    "productName": "Tosla",
+    "copyright": "© 2026 Miava",
+    "files": ["main.js", "preload.js", "web/**/*"],
+    "directories": { "output": "dist" },
+    "win": { "target": ["nsis", "zip"], "icon": "build/icon.png", "artifactName": "Tosla-${version}-${arch}.${ext}" },
+    "nsis": { "oneClick": true, "perMachine": false, "createDesktopShortcut": true, "artifactName": "Tosla-Setup-${version}.${ext}" }
+  }
+}
